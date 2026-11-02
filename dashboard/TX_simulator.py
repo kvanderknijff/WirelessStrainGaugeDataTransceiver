@@ -326,14 +326,13 @@ def main() -> int:
             return 1
 
         heading("Virtuele COM-verbinding gereed")
-        print("De simulator gebruikt automatisch:")
+        print("Simulator poort:")
         print(f"  {simulator_port}")
         print()
-        print("KIES IN HET DASHBOARD DEZE POORT:")
+        print("Dashboard poort:")
         print()
         print(f"  >>> {dashboard_port} <<<")
         print()
-        print("Laat dit Python-programma open terwijl je het dashboard test.")
 
     elif system == "Windows":
         heading("Windows")
