@@ -1,0 +1,5 @@
+"./Src/main.o"
+"./Src/syscalls.o"
+"./Src/sysmem.o"
+"./Src/usb_cdc.o"
+"./Startup/startup_stm32g474rbtx.o"

@@ -1,0 +1,149 @@
+#include <stdint.h>
+
+/* STM32G474 GPIO registers */
+#define REG32(address) (*(volatile uint32_t *)(uintptr_t)(address))
+
+#define RCC_AHB2ENR  REG32(0x4002104CU)
+#define GPIOB_MODER  REG32(0x48000400U)
+#define GPIOB_BSRR   REG32(0x48000418U)
+#define GPIOC_MODER  REG32(0x48000800U)
+#define GPIOC_IDR    REG32(0x48000810U)
+
+/* Board status LEDs from the schematic. They are active high. */
+#define LED_ERROR       (1U << 10) /* PB10: LD_ERR, red */
+#define LED_BAT_LOW     (1U << 11) /* PB11: LD_BAT_LOW, yellow */
+#define LED_ULD0        (1U << 12) /* PB12: ULD0, green */
+#define LED_PULSE       (1U << 13) /* PB13: LD_PULSE, green */
+#define STATUS_LEDS     (LED_ERROR | LED_BAT_LOW | LED_ULD0 | LED_PULSE)
+#define USER_BUTTON     (1U << 5)  /* PC5: UB0, active high */
+
+static uint8_t animation_running = 0U;
+static uint8_t button_armed = 1U;
+
+/* A simple software delay; the exact duration depends on compiler settings. */
+static void delay(void)
+{
+    for (volatile uint32_t i = 0; i < 20000U; ++i)
+    {
+    }
+}
+
+/* Set the requested status LEDs and turn the others off. */
+static void show_leds(uint32_t leds)
+{
+    uint32_t on = leds & STATUS_LEDS;
+    GPIOB_BSRR = on | ((STATUS_LEDS & ~on) << 16);
+}
+
+/* Toggle the animation once per press. The short wait filters button bounce. */
+static void poll_button(void)
+{
+    if ((GPIOC_IDR & USER_BUTTON) != 0U)
+    {
+        if (button_armed != 0U)
+        {
+            /* About 20-40 ms, depending on compiler settings and clock. */
+            for (uint32_t sample = 0; sample < 4U; ++sample)
+            {
+                delay();
+            }
+
+            if ((GPIOC_IDR & USER_BUTTON) != 0U)
+            {
+                animation_running ^= 1U;
+                button_armed = 0U;
+
+                if (animation_running == 0U)
+                {
+                    show_leds(0U);
+                }
+            }
+        }
+    }
+    else
+    {
+        /* A release re-arms the button for the next press. */
+        button_armed = 1U;
+    }
+}
+
+/* Keep checking the button during each LED pause so the demo can stop promptly. */
+static void delay_with_button(void)
+{
+    for (uint32_t slice = 0; slice < 50U; ++slice)
+    {
+        delay();
+        poll_button();
+
+        if (animation_running == 0U)
+        {
+            show_leds(0U);
+            return;
+        }
+    }
+}
+
+int main(void)
+{
+    /* Enable the GPIOB peripheral clock. */
+    RCC_AHB2ENR |= (1U << 1);
+    /* Enable GPIOC for the user button. */
+    RCC_AHB2ENR |= (1U << 2);
+
+    /* Start with the LEDs off, then configure PB10 through PB13 as outputs. */
+    GPIOB_BSRR = STATUS_LEDS << 16;
+    GPIOB_MODER = (GPIOB_MODER & ~((3U << 20) | (3U << 22) |
+                                   (3U << 24) | (3U << 26)))
+                | ((1U << 20) | (1U << 22) | (1U << 24) | (1U << 26));
+
+    /* PC5 is an input; the board has an external pull-down resistor. */
+    GPIOC_MODER &= ~(3U << 10);
+
+    while (1)
+    {
+        poll_button();
+
+        if (animation_running == 0U)
+        {
+            show_leds(0U);
+            continue;
+        }
+
+        /* Chase through all four status LEDs. */
+        show_leds(LED_BAT_LOW);
+        delay_with_button();
+        if (animation_running == 0U) continue;
+
+        show_leds(LED_PULSE);
+        delay_with_button();
+        if (animation_running == 0U) continue;
+
+        show_leds(LED_ULD0);
+        delay_with_button();
+        if (animation_running == 0U) continue;
+
+        show_leds(LED_ERROR);
+        delay_with_button();
+        if (animation_running == 0U) continue;
+
+        /* Flash all four together, then show an alternating pattern. */
+        show_leds(STATUS_LEDS);
+        delay_with_button();
+        if (animation_running == 0U) continue;
+
+        show_leds(0U);
+        delay_with_button();
+        if (animation_running == 0U) continue;
+
+        show_leds(LED_ERROR | LED_BAT_LOW);
+        delay_with_button();
+        if (animation_running == 0U) continue;
+
+        show_leds(LED_ULD0);
+        delay_with_button();
+        if (animation_running == 0U) continue;
+
+        show_leds(0U);
+        delay_with_button();
+    }
+}
