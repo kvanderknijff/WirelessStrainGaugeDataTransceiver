@@ -37,11 +37,8 @@
 #define TICK_MASK 0xFFFFFFU
 #define CLOCK_HZ 16000000U
 #define IO_TIMEOUT_TICKS (CLOCK_HZ / 1000U)
-#define METER_HOLD_TICKS (12U * CLOCK_HZ)
 
 #define ADC_CS  BIT(15)
-#define ADC_SCK BIT(3)
-#define ADC_SDI BIT(5)
 #define ADC_IRQ BIT(6)
 #define ADC_ADDR 1U
 #define ADC_STATUS_MASK 0xF8U
@@ -68,23 +65,6 @@ typedef struct
     uint8_t address;
     uint8_t bytes;
 } adc_register_t;
-
-typedef struct
-{
-    uint32_t cs;
-    uint32_t sck_sdi;
-    const char *message;
-} meter_step_t;
-
-/* Keep CS inactive while changing SCK or SDI, and SCK low during CS checks. */
-static const meter_step_t meter_steps[] = {
-    {ADC_CS, 0U, "CS  PA15 / ADC pin 13: HIGH\r\n"},
-    {0U,     0U, "CS  PA15 / ADC pin 13: LOW\r\n"},
-    {ADC_CS, ADC_SCK, "SCK PB3  / ADC pin 14: HIGH\r\n"},
-    {ADC_CS, 0U, "SCK PB3  / ADC pin 14: LOW\r\n"},
-    {ADC_CS, ADC_SDI, "SDI PB5  / ADC pin 15: HIGH\r\n"},
-    {ADC_CS, 0U, "SDI PB5  / ADC pin 15: LOW\r\n"}
-};
 
 /* Called by Reset_Handler. Keep HSI16 and the reset AHB/APB divisors. */
 void SystemInit(void)
@@ -151,40 +131,14 @@ static void spi3_init(void)
     gpio_af(GPIOB, 5U, 6U);
 }
 
-static void adc_pins_release(void)
+static void spi3_release(void)
 {
     BSRR(GPIOA) = ADC_CS;
     gpio_field(&MODER(GPIOA), 15U * 2U, 3U, 3U);
     gpio_field(&MODER(GPIOB), 3U * 2U, 0xFFU, 0xFFU);
     gpio_field(&PUPDR(GPIOB), 3U * 2U, 0xFFU, 0U);
-}
-
-static void spi3_release(void)
-{
-    adc_pins_release();
     spi3_reset();
     RCC_APB1ENR1 &= ~SPI3_CLOCK;
-}
-
-static void meter_apply_step(unsigned step)
-{
-    const meter_step_t *level = &meter_steps[step];
-    BSRR(GPIOA) = ADC_CS;
-    BSRR(GPIOB) = level->sck_sdi | (((ADC_SCK | ADC_SDI) & ~level->sck_sdi) << 16);
-    BSRR(GPIOA) = level->cs | ((ADC_CS & ~level->cs) << 16);
-    usb_cdc_puts(level->message);
-}
-
-static void meter_start(void)
-{
-    /* Preload idle levels before enabling the three GPIO outputs. */
-    BSRR(GPIOA) = ADC_CS;
-    BSRR(GPIOB) = (ADC_SCK | ADC_SDI) << 16;
-    gpio_field(&MODER(GPIOA), 15U * 2U, 3U, 1U);
-    gpio_field(&MODER(GPIOB), 3U * 2U, 3U, 1U);
-    gpio_field(&MODER(GPIOB), 5U * 2U, 3U, 1U);
-    usb_cdc_puts("\r\nMeter mode: 12 seconds per level. X exits.\r\n");
-    meter_apply_step(0U);
 }
 
 static bool spi3_wait(uint32_t mask, uint32_t expected)
@@ -499,10 +453,6 @@ int main(void)
     };
     unsigned led_step = 0U;
     bool show_pattern = true;
-    bool meter_active = false;
-    unsigned meter_step = 0U;
-    uint32_t meter_ticks = 0U;
-    uint32_t meter_tick = 0U;
 
     RCC_AHB2ENR |= BIT(0) | BIT(1);
     (void)RCC_AHB2ENR;
@@ -526,77 +476,30 @@ int main(void)
     {
         usb_cdc_poll();
         const int command = usb_cdc_getchar();
-        if (command >= 0)
+        if (command == 't' || command == 'T')
         {
-            if (meter_active &&
-                (command == 'x' || command == 'X' ||
-                 command == 'a' || command == 'A' ||
-                 command == 't' || command == 'T' ||
-                 command == 'l' || command == 'L'))
-            {
-                adc_pins_release();
-                meter_active = false;
-                usb_cdc_puts("Meter mode stopped. ADC outputs released.\r\n");
-            }
-
-            if (command == 't' || command == 'T')
-            {
-                show_pattern = false;
-                show_leds(0U);
-                show_leds(adc_test() ? LED_ULD0 : LED_ERROR);
-                usb_cdc_puts("Press T to repeat or L for the LED pattern.\r\n");
-            }
-            else if (command == 'a' || command == 'A')
-            {
-                show_pattern = false;
-                show_leds(0U);
-                show_leds(adc_capture() ? LED_ULD0 : LED_ERROR);
-            }
-            else if (command == 'l' || command == 'L')
-            {
-                show_pattern = true;
-                usb_cdc_puts("LED pattern enabled.\r\n");
-                led_step = 0U;
-                led_tick = SYST_CVR;
-            }
-            else if (command == '?')
-            {
-                usb_cdc_puts("Transceiver USB CDC. T: test ADC after wiring and power checks. L: LED pattern.\r\n"
-                             "M: meter mode (CS, SCK, SDI). A: capture CH0-CH1 CSV (about 60 s).\r\n"
-                             "X: stop meter mode or ADC capture.\r\n");
-            }
-            else if ((command == 'm' || command == 'M') && !meter_active)
-            {
-                meter_start();
-                meter_active = true;
-                meter_step = 0U;
-                meter_ticks = 0U;
-                meter_tick = SYST_CVR;
-            }
+            show_pattern = false;
+            show_leds(0U);
+            show_leds(adc_test() ? LED_ULD0 : LED_ERROR);
+            usb_cdc_puts("Press T to repeat or L for the LED pattern.\r\n");
         }
-
-        if (meter_active)
+        else if (command == 'a' || command == 'A')
         {
-            /* Sample between wraps of the 24-bit SysTick counter. */
-            const uint32_t now = SYST_CVR;
-            meter_ticks += (meter_tick - now) & TICK_MASK;
-            meter_tick = now;
-            if (meter_ticks >= METER_HOLD_TICKS)
-            {
-                ++meter_step;
-                if (meter_step == sizeof meter_steps / sizeof meter_steps[0])
-                {
-                    adc_pins_release();
-                    meter_active = false;
-                    usb_cdc_puts("Meter mode complete. ADC outputs released.\r\n");
-                }
-                else
-                {
-                    meter_apply_step(meter_step);
-                    meter_ticks = 0U;
-                    meter_tick = SYST_CVR;
-                }
-            }
+            show_pattern = false;
+            show_leds(0U);
+            show_leds(adc_capture() ? LED_ULD0 : LED_ERROR);
+        }
+        else if (command == 'l' || command == 'L')
+        {
+            show_pattern = true;
+            usb_cdc_puts("LED pattern enabled.\r\n");
+            led_step = 0U;
+            led_tick = SYST_CVR;
+        }
+        else if (command == '?')
+        {
+            usb_cdc_puts("Transceiver USB CDC. T: test ADC after wiring and power checks. L: LED pattern.\r\n"
+                         "A: capture CH0-CH1 CSV (about 60 s). X: stop ADC capture.\r\n");
         }
 
         if (show_pattern && elapsed(led_tick) >= CLOCK_HZ / 5U)

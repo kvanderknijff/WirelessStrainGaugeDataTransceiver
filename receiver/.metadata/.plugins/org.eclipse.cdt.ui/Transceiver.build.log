@@ -1,24 +1,20 @@
-10:20:18 **** Incremental Build of configuration Debug for project Transceiver ****
+11:11:26 **** Incremental Build of configuration Debug for project Transceiver ****
 make -j4 all 
-arm-none-eabi-gcc -mcpu=cortex-m4 -g3 -DDEBUG -c -x assembler-with-cpp -MMD -MP -MF"Startup/startup_stm32g474rbtx.d" -MT"Startup/startup_stm32g474rbtx.o" --specs=nano.specs -mfpu=fpv4-sp-d16 -mfloat-abi=hard -mthumb -o "Startup/startup_stm32g474rbtx.o" "../Startup/startup_stm32g474rbtx.s"
 arm-none-eabi-gcc "../Src/main.c" -mcpu=cortex-m4 -std=gnu11 -g3 -DDEBUG -DSTM32 -DSTM32G4 -DSTM32G474RBTx -c -I../Inc -O0 -ffunction-sections -fdata-sections -Wall -fstack-usage -fcyclomatic-complexity -MMD -MP -MF"Src/main.d" -MT"Src/main.o" --specs=nano.specs -mfpu=fpv4-sp-d16 -mfloat-abi=hard -mthumb -o "Src/main.o"
-arm-none-eabi-gcc "../Src/syscalls.c" -mcpu=cortex-m4 -std=gnu11 -g3 -DDEBUG -DSTM32 -DSTM32G4 -DSTM32G474RBTx -c -I../Inc -O0 -ffunction-sections -fdata-sections -Wall -fstack-usage -fcyclomatic-complexity -MMD -MP -MF"Src/syscalls.d" -MT"Src/syscalls.o" --specs=nano.specs -mfpu=fpv4-sp-d16 -mfloat-abi=hard -mthumb -o "Src/syscalls.o"
-arm-none-eabi-gcc "../Src/sysmem.c" -mcpu=cortex-m4 -std=gnu11 -g3 -DDEBUG -DSTM32 -DSTM32G4 -DSTM32G474RBTx -c -I../Inc -O0 -ffunction-sections -fdata-sections -Wall -fstack-usage -fcyclomatic-complexity -MMD -MP -MF"Src/sysmem.d" -MT"Src/sysmem.o" --specs=nano.specs -mfpu=fpv4-sp-d16 -mfloat-abi=hard -mthumb -o "Src/sysmem.o"
-arm-none-eabi-gcc "../Src/usb_cdc.c" -mcpu=cortex-m4 -std=gnu11 -g3 -DDEBUG -DSTM32 -DSTM32G4 -DSTM32G474RBTx -c -I../Inc -O0 -ffunction-sections -fdata-sections -Wall -fstack-usage -fcyclomatic-complexity -MMD -MP -MF"Src/usb_cdc.d" -MT"Src/usb_cdc.o" --specs=nano.specs -mfpu=fpv4-sp-d16 -mfloat-abi=hard -mthumb -o "Src/usb_cdc.o"
 arm-none-eabi-gcc -o "Transceiver.elf" @"objects.list"   -mcpu=cortex-m4 -T"C:\Users\Hidde\OneDrive - Hogeschool Rotterdam\PEM\WirelessStrainGaugeDataTransceiver\receiver\Transceiver\STM32G474RBTX_FLASH.ld" --specs=nosys.specs -Wl,-Map="Transceiver.map" -Wl,--gc-sections -static --specs=nano.specs -mfpu=fpv4-sp-d16 -mfloat-abi=hard -mthumb -Wl,--start-group -lc -lm -Wl,--end-group
 Finished building target: Transceiver.elf
  
 arm-none-eabi-size  Transceiver.elf 
 arm-none-eabi-objdump -h -S Transceiver.elf  > "Transceiver.list"
-   text	   data	    bss	    dec	    hex	filename
-  12700	     80	   2000	  14780	   39bc	Transceiver.elf
 arm-none-eabi-objcopy  -O ihex Transceiver.elf  "Transceiver.hex"
+   text	   data	    bss	    dec	    hex	filename
+  11776	     80	   2000	  13856	   3620	Transceiver.elf
 Finished building: default.size.stdout
  
 Finished building: Transceiver.hex
- 
 Finished building: Transceiver.list
  
+ 
 
-10:20:22 Build Finished. 0 errors, 0 warnings. (took 3s.978ms)
+11:11:28 Build Finished. 0 errors, 0 warnings. (took 1s.327ms)
 
