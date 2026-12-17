@@ -2,6 +2,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 
 #define REG32(address) (*(volatile uint32_t *)(uintptr_t)(address))
 #define REG8(address)  (*(volatile uint8_t *)(uintptr_t)(address))
@@ -46,6 +47,14 @@
 #define ADC_STATUS_MASK 0xF8U
 /* STAT[3] is the complement of DEV_ADDR[0]; see DS20006404C section 6.2.6. */
 #define ADC_STATUS_ACK ((ADC_ADDR << 4) | (((ADC_ADDR ^ 1U) & 1U) << 3))
+#define ADC_CONFIG0 0x01U
+#define ADC_IRQ_READY_N BIT(6)
+#define ADC_STANDBY 0xE2U /* Internal reference and oscillator, MCLK high-Z */
+#define ADC_CONVERT 0xE3U
+#define ADC_REFERENCE_UV 2400000LL
+#define ADC_SAMPLE_TICKS (CLOCK_HZ / 10U)
+#define ADC_SAMPLE_COUNT 600U
+#define ADC_READY_TIMEOUT_TICKS (CLOCK_HZ / 20U)
 
 #define LED_ERROR   BIT(10)
 #define LED_BAT_LOW BIT(11)
@@ -234,6 +243,190 @@ static bool adc_read(const adc_register_t *reg, uint8_t *status, uint32_t *value
     return ok;
 }
 
+static bool adc_read_checked(const adc_register_t *reg, uint32_t *value)
+{
+    uint8_t status;
+    return adc_read(reg, &status, value) &&
+           (status & ADC_STATUS_MASK) == ADC_STATUS_ACK;
+}
+
+static bool adc_write_checked(const adc_register_t *reg, uint32_t value)
+{
+    const uint8_t command = (ADC_ADDR << 6) | (reg->address << 2) | 2U;
+    uint8_t status;
+    uint8_t ignored;
+
+    BSRR(GPIOA) = ADC_CS << 16;
+    bool ok = spi3_byte(command, &status) &&
+              (status & ADC_STATUS_MASK) == ADC_STATUS_ACK;
+    for (unsigned remaining = reg->bytes; ok && remaining != 0U; --remaining)
+    {
+        ok = spi3_byte((uint8_t)(value >> (8U * (remaining - 1U))), &ignored);
+    }
+    ok = ok && spi3_wait(SPI_TXE | SPI_BSY, SPI_TXE);
+    BSRR(GPIOA) = ADC_CS;
+
+    uint32_t readback;
+    return ok && adc_read_checked(reg, &readback) && readback == value;
+}
+
+static bool adc_capture_wait(uint32_t start, uint32_t ticks)
+{
+    do
+    {
+        usb_cdc_poll();
+        const int command = usb_cdc_getchar();
+        if (command == 'x' || command == 'X')
+        {
+            return false;
+        }
+    } while (elapsed(start) < ticks);
+    return true;
+}
+
+static const char *adc_capture_samples(void)
+{
+    static const adc_register_t irq = {"IRQ", 0x05, 1};
+    static const adc_register_t data = {"ADCDATA", 0x00, 2};
+    uint32_t total_ticks = 0U;
+
+    usb_cdc_puts("ADC_CSV_BEGIN\r\n");
+    usb_cdc_puts("sample,elapsed_ms,raw_code,voltage_uV\r\n");
+    uint32_t sample_tick = SYST_CVR;
+    uint32_t previous_tick = sample_tick;
+
+    for (unsigned sample = 1U; sample <= ADC_SAMPLE_COUNT; ++sample)
+    {
+        if (!adc_capture_wait(sample_tick, sample == 1U ? 0U : ADC_SAMPLE_TICKS))
+        {
+            return "cancelled";
+        }
+        sample_tick = SYST_CVR;
+        uint32_t flags;
+        do
+        {
+            usb_cdc_poll();
+            if (!adc_read_checked(&irq, &flags))
+            {
+                return "SPI_error_reading_IRQ";
+            }
+            if (elapsed(sample_tick) >= ADC_READY_TIMEOUT_TICKS)
+            {
+                return "data_ready_timeout";
+            }
+        } while ((flags & ADC_IRQ_READY_N) != 0U);
+
+        uint32_t word;
+        if (!adc_read_checked(&data, &word))
+        {
+            return "SPI_error_reading_ADCDATA";
+        }
+        const uint32_t now = SYST_CVR;
+        total_ticks += (previous_tick - now) & TICK_MASK;
+        previous_tick = now;
+
+        /* MCP3464R DATA_FORMAT=00 is signed 16-bit. Use nominal VREF at gain 1. */
+        const int32_t raw = (int32_t)word - ((word & 0x8000U) ? 65536 : 0);
+        const int64_t scaled = raw * ADC_REFERENCE_UV;
+        const int32_t microvolts = (int32_t)((scaled + (scaled < 0 ? -16384 : 16384)) / 32768);
+        char line[64];
+        snprintf(line, sizeof line, "%u,%lu,%ld,%ld\r\n", sample,
+                 (unsigned long)(total_ticks / (CLOCK_HZ / 1000U)),
+                 (long)raw, (long)microvolts);
+        usb_cdc_puts(line);
+    }
+    return NULL;
+}
+
+static bool adc_capture(void)
+{
+    static const adc_register_t config0 = {"CONFIG0", ADC_CONFIG0, 1};
+    static const adc_register_t lock = {"LOCK", 0x0D, 1};
+    static const adc_register_t registers[] = {
+        {"CONFIG1", 0x02, 1}, {"CONFIG2", 0x03, 1}, {"CONFIG3", 0x04, 1},
+        {"MUX", 0x06, 1}, {"SCAN", 0x07, 3}
+    };
+    static const uint32_t settings[] = {
+        0x18U, 0x8BU, 0xC0U, 0x01U, 0x000000U
+    }; /* OSR 2048, gain 1, continuous signed 16-bit, CH0-CH1, scan off */
+    uint32_t saved[sizeof registers / sizeof registers[0]];
+    uint32_t saved_config0;
+    uint32_t lock_value;
+    const char *error = NULL;
+    unsigned touched = 0U;
+
+    spi3_init();
+    if (!adc_read_checked(&config0, &saved_config0) || !adc_read_checked(&lock, &lock_value))
+    {
+        error = "SPI_error_reading_configuration";
+    }
+    else if (lock_value != 0xA5U)
+    {
+        error = "ADC_registers_locked";
+    }
+    for (unsigned i = 0U; error == NULL && i < sizeof saved / sizeof saved[0]; ++i)
+    {
+        if (!adc_read_checked(&registers[i], &saved[i]))
+        {
+            error = "SPI_error_reading_configuration";
+        }
+    }
+
+    if (error == NULL)
+    {
+        if (!adc_write_checked(&config0, ADC_STANDBY))
+        {
+            error = "ADC_standby_configuration_failed";
+        }
+        for (unsigned i = 0U; error == NULL && i < sizeof saved / sizeof saved[0]; ++i)
+        {
+            touched = i + 1U;
+            if (!adc_write_checked(&registers[i], settings[i]))
+            {
+                error = "ADC_measurement_configuration_failed";
+            }
+        }
+        if (error == NULL)
+        {
+            if (!adc_write_checked(&config0, ADC_CONVERT))
+            {
+                error = "ADC_start_failed";
+            }
+            else if (!adc_capture_wait(SYST_CVR, ADC_SAMPLE_TICKS))
+            {
+                error = "cancelled";
+            }
+            else
+            {
+                error = adc_capture_samples();
+            }
+        }
+
+        /* Stop conversion and restore CONFIG0 last so the mux/filter are stable. */
+        bool restored = adc_write_checked(&config0, ADC_STANDBY);
+        for (unsigned i = 0U; i < touched; ++i)
+        {
+            restored = adc_write_checked(&registers[i], saved[i]) && restored;
+        }
+        restored = adc_write_checked(&config0, saved_config0) && restored;
+        if (!restored)
+        {
+            error = "ADC_restore_failed";
+        }
+    }
+    spi3_release();
+
+    if (error != NULL)
+    {
+        char line[64];
+        snprintf(line, sizeof line, "ADC_CSV_ERROR,%s\r\n", error);
+        usb_cdc_puts(line);
+        return false;
+    }
+    usb_cdc_puts("ADC_CSV_END\r\n");
+    return true;
+}
+
 static bool adc_test(void)
 {
     static const adc_register_t registers[] = {
@@ -337,6 +530,7 @@ int main(void)
         {
             if (meter_active &&
                 (command == 'x' || command == 'X' ||
+                 command == 'a' || command == 'A' ||
                  command == 't' || command == 'T' ||
                  command == 'l' || command == 'L'))
             {
@@ -352,6 +546,12 @@ int main(void)
                 show_leds(adc_test() ? LED_ULD0 : LED_ERROR);
                 usb_cdc_puts("Press T to repeat or L for the LED pattern.\r\n");
             }
+            else if (command == 'a' || command == 'A')
+            {
+                show_pattern = false;
+                show_leds(0U);
+                show_leds(adc_capture() ? LED_ULD0 : LED_ERROR);
+            }
             else if (command == 'l' || command == 'L')
             {
                 show_pattern = true;
@@ -362,7 +562,8 @@ int main(void)
             else if (command == '?')
             {
                 usb_cdc_puts("Transceiver USB CDC. T: test ADC after wiring and power checks. L: LED pattern.\r\n"
-                             "M: meter mode (CS, SCK, SDI). X: stop meter mode.\r\n");
+                             "M: meter mode (CS, SCK, SDI). A: capture CH0-CH1 CSV (about 60 s).\r\n"
+                             "X: stop meter mode or ADC capture.\r\n");
             }
             else if ((command == 'm' || command == 'M') && !meter_active)
             {
